@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gesture Puzzle: Studio Edition Premium</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        :root {
+            --bg-color: #11181e;
+            --accent-glow: rgba(0, 210, 255, 0.3);
+            --neon-blue: #00d2ff;
+            --neon-green: #2ecc71;
+            --metallic-border: linear-gradient(135deg, #57606f, #2f3542, #747d8c, #1e272e);
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            background-color: var(--bg-color);
+            background-image: 
+                radial-gradient(circle at 50% 50%, rgba(0,210,255,0.03) 0%, transparent 70%),
+                linear-gradient(90deg, rgba(255,255,255,0.005) 1px, transparent 1px),
+                linear-gradient(0deg, rgba(255,255,255,0.005) 1px, transparent 1px);
+            background-size: 100% 100%, 50px 50px, 50px 50px;
+            color: #dcdde1;
+            font-family: 'Segoe UI', Roboto, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            overflow: hidden;
+        }
+
+        header {
+            position: absolute;
+            top: 25px;
+            text-align: center;
+        }
+
+        .brand {
+            font-size: 13px;
+            font-weight: 800;
+            letter-spacing: 3px;
+            color: #747d8c;
+            text-transform: uppercase;
+        }
+        .brand span { color: var(--neon-blue); }
+
+        #hud {
+            font-size: 22px;
+            color: #ffffff;
+            font-weight: 300;
+            letter-spacing: 4px;
+            text-transform: uppercase;
+            margin-top: 70px;
+            margin-bottom: 14px;
+            transition: color 0.4s ease;
+            text-align: center;
+            min-height: 32px;
+        }
+
+        #studio-frame {
+            position: relative;
+            padding: 18px;
+            border-radius: 16px;
+            background: var(--metallic-border);
+            box-shadow: 
+                0 30px 60px rgba(0, 0, 0, 0.8),
+                inset 0 1px 3px rgba(255,255,255,0.2),
+                0 0 50px var(--accent-glow);
+        }
+
+        #inner-wrapper {
+            border-radius: 8px;
+            overflow: hidden;
+            background: #050709;
+            width: 800px;
+            height: 480px;
+            position: relative;
+        }
+
+        #gameCanvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        footer {
+            margin-top: 20px;
+            display: flex;
+            gap: 30px;
+            font-size: 13px;
+            letter-spacing: 1px;
+            color: #57606f;
+            align-items: center;
+        }
+
+        .step { display: flex; align-items: center; gap: 6px; }
+        .step span { color: var(--neon-blue); }
+
+        #reset-btn {
+            background: transparent;
+            border: 1px solid rgba(0, 210, 255, 0.35);
+            color: var(--neon-blue);
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            padding: 6px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+            transition: background 0.2s, box-shadow 0.2s;
+        }
+        #reset-btn:hover {
+            background: rgba(0, 210, 255, 0.1);
+            box-shadow: 0 0 12px rgba(0, 210, 255, 0.3);
+        }
+
+        video { display: none; }
+    </style>
+</head>
+<body>
+
+    <header>
+        <div class="brand">GESTURE PUZZLE: <span>STUDIO EDITION PREMIUM</span></div>
+    </header>
+
+    <div id="hud">Form a Frame with Both Hands</div>
+    
+    <div id="studio-frame">
+        <div id="inner-wrapper">
+            <video id="webcam" autoplay playsinline></video>
+            <canvas id="gameCanvas" width="800" height="480"></canvas>
+        </div>
+    </div>
+
+    <footer>
+        <div class="step"><span>[🫱🫲]</span> Hold Frame 1s to Capture</div>
+        <div class="step"><span>[🤌]</span> Pinch to Drag Pieces</div>
+        <div class="step"><span>[✓]</span> Grid Snap Auto-Check</div>
+        <button id="reset-btn">↺ Reset</button>
+    </footer>
+
+<script>
+    // ─── Canvas & DOM ──────────────────────────────────────────────────────────
+    const video      = document.getElementById('webcam');
+    const canvas     = document.getElementById('gameCanvas');
+    const ctx        = canvas.getContext('2d');
+    const hud        = document.getElementById('hud');
+    const resetBtn   = document.getElementById('reset-btn');
+
+    const CLR_BLUE  = '#00d2ff';
+    const CLR_GREEN = '#2ecc71';
+    const CLR_WHITE = 'rgba(255, 255, 255, 0.85)';
+
+    // ─── Layout constants ──────────────────────────────────────────────────────
+    const GRID   = 3;
+    const WIDTH  = 800;
+    const HEIGHT = 480;
+    const PLAY_W = 480;
+    const PLAY_H = 360;
+    const PLAY_X = (WIDTH  - PLAY_W) / 2;
+    const PLAY_Y = (HEIGHT - PLAY_H) / 2;
+    const PIECE_W = PLAY_W / GRID;
+    const PIECE_H = PLAY_H / GRID;
+    const SNAP_THRESHOLD = Math.min(PIECE_W, PIECE_H) * 0.45;
+    
+    // Low pass filter constants for fluid dragging
+    const DRAG_SMOOTHING = 0.12; 
+
+    // ─── Game & Interactive State ──────────────────────────────────────────────
+    let gameState     = 'CAPTURE';
+    let pieces        = [];
+    let selectedPiece = null;
+    let isGameWon     = false;
+
+    // Track state across threads cleanly
+    let currentHandsData = [];
+    let lastHandImage = null;
+
+    // Smooth Cursor Coordinates
+    let cursorX = WIDTH / 2;
+    let cursorY = HEIGHT / 2;
+
+    // Capture Timer State Tracker
+    let captureProgress = 0; // Ranges 0.0 to 1.0
+    const CAPTURE_DURATION = 1000; // 1 second threshold
+    let lastTimestamp = performance.now();
+
+    // ─── Off-screen capture buffer ─────────────────────────────────────────────
+    const captureCanvas = document.createElement('canvas');
+    captureCanvas.width  = PLAY_W;
+    captureCanvas.height = PLAY_H;
+    const captureCtx = captureCanvas.getContext('2d');
+
+    // ─── Web Audio ─────────────────────────────────────────────────────────────
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playTone(freq, type, duration, volume = 0.1) {
+        try {
+            const osc  = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = type;
+            osc.frequency.value = freq;
+            gain.gain.setValueAtTime(volume, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + duration);
+        } catch(e) {}
+    }
+
+    function isPinching(thumb, index) {
+        const dx = thumb.x - index.x;
+        const dy = thumb.y - index.y;
+        return (dx * dx + dy * dy) < 0.0035;
+    }
+
+    // ─── Jigsaw Path Rendering Engine ──────────────────────────────────────────
+    function drawJigsawPath(context, x, y, w, h, top, right, bottom, left) {
+        const cx      = x + w / 2;
+        const cy      = y + h / 2;
+        const tabSize = Math.min(w, h) * 0.18;
+
+        context.moveTo(x, y);
+        if (top === 0) context.lineTo(x + w, y);
+        else {
+            context.lineTo(cx - tabSize, y);
+            context.bezierCurveTo(cx - tabSize, y - tabSize * top, cx + tabSize, y - tabSize * top, cx + tabSize, y);
+            context.lineTo(x + w, y);
+        }
+        if (right === 0) context.lineTo(x + w, y + h);
+        else {
+            context.lineTo(x + w, cy - tabSize);
+            context.bezierCurveTo(x + w + tabSize * right, cy - tabSize, x + w + tabSize * right, cy + tabSize, x + w, cy + tabSize);
+            context.lineTo(x + w, y + h);
+        }
+        if (bottom === 0) context.lineTo(x, y + h);
+        else {
+            context.lineTo(cx + tabSize, y + h);
+            context.bezierCurveTo(cx + tabSize, y + h + tabSize * bottom, cx - tabSize, y + h + tabSize * bottom, cx - tabSize, y + h);
+            context.lineTo(x, y + h);
+        }
+        if (left === 0) context.lineTo(x, y);
+        else {
+            context.lineTo(x, cy + tabSize);
+            context.bezierCurveTo(x - tabSize * left, cy + tabSize, x - tabSize * left, cy - tabSize, x, cy - tabSize);
+            context.lineTo(x, y);
+        }
+    }
+
+    function drawJigsawPiece(p) {
+        ctx.save();
+        ctx.beginPath();
+        drawJigsawPath(ctx, p.x, p.y, p.w, p.h, p.edges.top, p.edges.right, p.edges.bottom, p.edges.left);
+        ctx.clip();
+        ctx.drawImage(captureCanvas, p.sx, p.sy, p.w, p.h, p.x, p.y, p.w, p.h);
+        ctx.restore();
+
+        ctx.save();
+        ctx.beginPath();
+        drawJigsawPath(ctx, p.x, p.y, p.w, p.h, p.edges.top, p.edges.right, p.edges.bottom, p.edges.left);
+        ctx.strokeStyle = isGameWon ? 'rgba(46, 204, 113, 0.65)' : 'rgba(0, 210, 255, 0.45)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    // ─── MediaPipe Pipeline Threading ──────────────────────────────────────────
+    function onResults(results) {
+        currentHandsData = results.multiHandLandmarks || [];
+        lastHandImage = results.image;
+    }
+
+    // ─── 60FPS Render & Interpolation Engine ───────────────────────────────────
+    function gameLoop(now) {
+        const dt = now - lastTimestamp;
+        lastTimestamp = now;
+
+        ctx.clearRect(0, 0, WIDTH, HEIGHT);
+
+        if (gameState === 'CAPTURE') {
+            if (lastHandImage) {
+                ctx.save();
+                ctx.translate(WIDTH, 0);
+                ctx.scale(-1, 1);
+                ctx.drawImage(lastHandImage, PLAY_X, PLAY_Y, PLAY_W, PLAY_H);
+                ctx.restore();
+            }
+            updateCaptureLogic(dt);
+        } else {
+            updatePuzzleLogic();
+        }
+
+        requestAnimationFrame(gameLoop);
+    }
+
+    // ─── Elegant Hold-To-Capture Strategy ──────────────────────────────────────
+    function updateCaptureLogic(dt) {
+        hud.textContent  = 'Align both hands to frame your photo';
+        hud.style.color  = '#ffffff';
+
+        // Background guide markers
+        ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+        ctx.lineWidth   = 2;
+        ctx.strokeRect(PLAY_X, PLAY_Y, PLAY_W, PLAY_H);
+
+        const m = 18;
+        ctx.strokeStyle = 'rgba(0, 210, 255, 0.4)';
+        ctx.lineWidth   = 2;
+        [[PLAY_X, PLAY_Y], [PLAY_X + PLAY_W, PLAY_Y], [PLAY_X, PLAY_Y + PLAY_H], [PLAY_X + PLAY_W, PLAY_Y + PLAY_H]].forEach(([cx, cy]) => {
+            const sx = cx === PLAY_X ? 1 : -1;
+            const sy = cy === PLAY_Y ? 1 : -1;
+            ctx.beginPath(); ctx.moveTo(cx, cy + sy * m); ctx.lineTo(cx, cy); ctx.lineTo(cx + sx * m, cy); ctx.stroke();
+        });
+
+        if (currentHandsData.length === 2) {
+            const p1 = { x: (1 - currentHandsData[0][8].x) * WIDTH, y: currentHandsData[0][8].y * HEIGHT };
+            const p2 = { x: (1 - currentHandsData[1][8].x) * WIDTH, y: currentHandsData[1][8].y * HEIGHT };
+
+            const rx = Math.min(p1.x, p2.x);
+            const ry = Math.min(p1.y, p2.y);
+            const rw = Math.abs(p1.x - p2.x);
+            const rh = Math.abs(p1.y - p2.y);
+
+            // Render Dynamic Boundary
+            ctx.strokeStyle = CLR_BLUE;
+            ctx.lineWidth   = 2;
+            ctx.setLineDash([6, 4]);
+            ctx.strokeRect(rx, ry, rw, rh);
+            ctx.setLineDash([]);
+
+            [p1, p2].forEach(pt => {
+                ctx.fillStyle = CLR_BLUE;
+                ctx.beginPath(); ctx.arc(pt.x, pt.y, 5, 0, Math.PI * 2); ctx.fill();
+            });
+
+            // If a valid framing aspect ratio exists, increment progressive buffer
+            if (rw > 120 && rh > 90) {
+                captureProgress += dt / CAPTURE_DURATION;
+                if (captureProgress > 1) captureProgress = 1;
+
+                hud.textContent = `Capturing... Hold Still!`;
+                
+                // Draw Radial Loading Ring around center of the capture frame
+                const centerX = rx + rw / 2;
+                const centerY = ry + rh / 2;
+                ctx.beginPath();
+                ctx.arc(centerX, centerY, 30, -Math.PI / 2, (-Math.PI / 2) + (Math.PI * 2 * captureProgress));
+                ctx.strokeStyle = CLR_BLUE;
+                ctx.lineWidth = 6;
+                ctx.stroke();
+
+                if (captureProgress >= 1) {
+                    executeCapture();
+                }
+            } else {
+                captureProgress -= (dt / CAPTURE_DURATION) * 2;
+                if (captureProgress < 0) captureProgress = 0;
+            }
+        } else {
+            captureProgress -= (dt / CAPTURE_DURATION) * 2;
+            if (captureProgress < 0) captureProgress = 0;
+
+            if (currentHandsData.length === 1) {
+                hud.textContent = 'Bring in your second hand';
+            }
+        }
+    }
+
+    function executeCapture() {
+        captureCtx.save();
+        captureCtx.translate(PLAY_W, 0);
+        captureCtx.scale(-1, 1);
+        captureCtx.drawImage(video, 0, 0, PLAY_W, PLAY_H);
+        captureCtx.restore();
+
+        playTone(587.33, 'triangle', 0.15);
+        setTimeout(() => playTone(880, 'sine', 0.3), 100);
+
+        buildPuzzle();
+        gameState = 'PUZZLE';
+    }
+
+    // ─── Asynchronous Low-Pass Puzzle Filter ────────────────────────────────────
+    function updatePuzzleLogic() {
+        ctx.fillStyle = 'rgba(8, 12, 18, 0.88)';
+        ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+        ctx.fillStyle = '#080c10';
+        ctx.fillRect(PLAY_X, PLAY_Y, PLAY_W, PLAY_H);
+
+        ctx.strokeStyle = 'rgba(0, 210, 255, 0.07)';
+        ctx.lineWidth = 1;
+        for (let r = 0; r <= GRID; r++) {
+            ctx.beginPath(); ctx.moveTo(PLAY_X, PLAY_Y + r * PIECE_H); ctx.lineTo(PLAY_X + PLAY_W, PLAY_Y + r * PIECE_H); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(PLAY_X + r * PIECE_W, PLAY_Y); ctx.lineTo(PLAY_X + r * PIECE_W, PLAY_Y + PLAY_H); ctx.stroke();
+        }
+
+        pieces.forEach(p => { if (p !== selectedPiece) drawJigsawPiece(p); });
+
+        if (selectedPiece) {
+            ctx.save();
+            ctx.shadowBlur  = 25;
+            ctx.shadowColor = CLR_BLUE;
+            drawJigsawPiece(selectedPiece);
+            ctx.restore();
+        }
+
+        if (isGameWon) {
+            hud.textContent = '✓ Puzzle Solved Successfully!';
+            hud.style.color = CLR_GREEN;
+            ctx.fillStyle   = 'rgba(46, 204, 113, 0.07)';
+            ctx.fillRect(PLAY_X, PLAY_Y, PLAY_W, PLAY_H);
+            return;
+        }
+
+        hud.textContent = 'Pinch & Drag Pieces into the Grid Matrix';
+
+        if (currentHandsData.length > 0) {
+            const hand = currentHandsData[0];
+            const targetX = (1 - hand[8].x) * WIDTH;
+            const targetY = hand[8].y * HEIGHT;
+            const pinching = isPinching(hand[4], hand[8]);
+
+            // Low-Pass Filter on Cursor Coordinates to kill hardware jitter
+            cursorX += (targetX - cursorX) * DRAG_SMOOTHING;
+            cursorY += (targetY - cursorY) * DRAG_SMOOTHING;
+
+            ctx.fillStyle = pinching ? CLR_BLUE : CLR_WHITE;
+            ctx.beginPath();
+            ctx.arc(cursorX, cursorY, pinching ? 7 : 5, 0, Math.PI * 2);
+            ctx.fill();
+
+            if (pinching) {
+                if (!selectedPiece) {
+                    for (let i = pieces.length - 1; i >= 0; i--) {
+                        const p = pieces[i];
+                        if (cursorX >= p.x - 8 && cursorX <= p.x + p.w + 8 &&
+                            cursorY >= p.y - 8 && cursorY <= p.y + p.h + 8) {
+                            selectedPiece = p;
+                            selectedPiece.dragOffsetX = cursorX - p.x;
+                            selectedPiece.dragOffsetY = cursorY - p.y;
+                            selectedPiece.currentCol = -1;
+                            selectedPiece.currentRow = -1;
+                            
+                            pieces.splice(i, 1);
+                            pieces.push(p);
+                            playTone(440, 'sine', 0.05);
+                            break;
+                        }
+                    }
+                } else {
+                    // Exponential Smooth Drag Destination
+                    const destinationX = cursorX - selectedPiece.dragOffsetX;
+                    const destinationY = cursorY - selectedPiece.dragOffsetY;
+                    selectedPiece.x += (destinationX - selectedPiece.x) * 0.3;
+                    selectedPiece.y += (destinationY - selectedPiece.y) * 0.3;
+                }
+            } else if (selectedPiece) {
+                const centerX  = selectedPiece.x + selectedPiece.w / 2;
+                const centerY  = selectedPiece.y + selectedPiece.h / 2;
+                const relX     = centerX - PLAY_X;
+                const relY     = centerY - PLAY_Y;
+
+                if (relX > 0 && relX < PLAY_W && relY > 0 && relY < PLAY_H) {
+                    const col       = Math.floor(relX / PIECE_W);
+                    const row       = Math.floor(relY / PIECE_H);
+                    const snapX     = PLAY_X + col * PIECE_W;
+                    const snapY     = PLAY_Y + row * PIECE_H;
+                    const dist      = Math.hypot(centerX - (snapX + PIECE_W / 2), centerY - (snapY + PIECE_H / 2));
+
+                    if (dist < SNAP_THRESHOLD) {
+                        selectedPiece.x           = snapX;
+                        selectedPiece.y           = snapY;
+                        selectedPiece.currentCol  = col;
+                        selectedPiece.currentRow  = row;
+                        playTone(330, 'triangle', 0.08);
+                    }
+                }
+                selectedPiece = null;
+                checkWinCondition();
+            }
+        }
+
+        const correct = pieces.filter(p => p.currentCol === p.correctCol && p.currentRow === p.correctRow).length;
+        ctx.fillStyle = 'rgba(255,255,255,0.2)';
+        ctx.font      = '11px Segoe UI';
+        ctx.textAlign = 'right';
+        ctx.fillText(`${correct} / ${GRID*GRID} Ready`, WIDTH - PLAY_X + 48, PLAY_Y + PLAY_H);
+    }
+
+    function checkWinCondition() {
+        const correct = pieces.filter(p => p.currentCol === p.correctCol && p.currentRow === p.correctRow).length;
+        if (correct === GRID * GRID) {
+            isGameWon = true;
+            [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+                setTimeout(() => playTone(freq, 'sine', 0.25), i * 140);
+            });
+        }
+    }
+
+    function buildPuzzle() {
+        pieces = [];
+        isGameWon = false;
+        selectedPiece = null;
+        captureProgress = 0;
+
+        const hEdges = Array.from({length: GRID + 1}, (_, r) =>
+            Array.from({length: GRID}, (_, c) => (r === 0 || r === GRID) ? 0 : (Math.random() < 0.5 ? 1 : -1))
+        );
+        const vEdges = Array.from({length: GRID}, (_, r) =>
+            Array.from({length: GRID + 1}, (_, c) => (c === 0 || c === GRID) ? 0 : (Math.random() < 0.5 ? 1 : -1))
+        );
+
+        const margin = 12;
+        const leftZoneW  = PLAY_X - margin;
+        const rightZoneX = PLAY_X + PLAY_W + margin;
+        const rightZoneW = WIDTH - rightZoneX - margin;
+
+        for (let row = 0; row < GRID; row++) {
+            for (let col = 0; col < GRID; col++) {
+                const side   = Math.random() < 0.5 ? 'left' : 'right';
+                const randX  = side === 'left'
+                    ? margin + Math.random() * Math.max(0, leftZoneW - PIECE_W)
+                    : rightZoneX + Math.random() * Math.max(0, rightZoneW - PIECE_W);
+                const randY  = margin + Math.random() * (HEIGHT - PIECE_H - margin * 2);
+
+                pieces.push({
+                    sx: col * PIECE_W, sy: row * PIECE_H,
+                    w: PIECE_W, h: PIECE_H,
+                    x: randX, y: randY,
+                    correctCol: col, correctRow: row,
+                    currentCol: -1, currentRow: -1,
+                    edges: {
+                        top: hEdges[row][col],
+                        bottom: -hEdges[row + 1][col],
+                        left: vEdges[row][col],
+                        right: -vEdges[row][col + 1]
+                    }
+                });
+            }
+        }
+    }
+
+    function resetGame() {
+        gameState     = 'CAPTURE';
+        pieces        = [];
+        selectedPiece = null;
+        isGameWon     = false;
+        captureProgress = 0;
+        hud.textContent = 'Form a Frame with Both Hands';
+        playTone(220, 'sine', 0.12);
+    }
+
+    resetBtn.addEventListener('click', resetGame);
+
+    const hands = new Hands({ locateFile: file => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+    hands.setOptions({
+        maxNumHands: 2,
+        modelComplexity: 0,
+        minDetectionConfidence: 0.65,
+        minTrackingConfidence: 0.6
+    });
+    hands.onResults(onResults);
+
+    const camera = new Camera(video, {
+        onFrame: async () => { await hands.send({ image: video }); },
+        width: 640, height: 480
+    });
+    camera.start();
+
+    // Fire Up the High Performance Loop
+    requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
